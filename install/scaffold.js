@@ -4,9 +4,10 @@ const fs = require('fs');
 const path = require('path');
 const DEFAULT_DATA = require("./constants");
 const TS_DATA = require("./constants-ts");
+const { validateSrcDir } = require("../lib/safePath");
 
 const OWN_PKG = require('../package.json');
-const { execSync } = require('child_process');
+const { execFileSync } = require('child_process');
 
 /**
  * Load KEY=VALUE pairs from an env file into process.env (existing values
@@ -50,7 +51,8 @@ const TS_DEV_DEPENDENCIES = ['typescript', 'ts-node', '@types/node', '@types/exp
  */
 const latestVersion = (spec) => {
     try {
-        const output = execSync(`npm view ${JSON.stringify(spec)} version`, {
+        const npmBin = process.platform === 'win32' ? 'npm.cmd' : 'npm';
+        const output = execFileSync(npmBin, ['view', String(spec), 'version'], {
             stdio: ['ignore', 'pipe', 'ignore'],
             timeout: 15000,
         }).toString().trim();
@@ -156,7 +158,7 @@ module.exports = ({ rootDirectory, src, srcLang, expressVersion, log = console.l
         return true;
     }
 
-    src = (src || process.env.SRC || 'src').trim();
+    src = validateSrcDir(src || process.env.SRC);
     checkWriteText(envFilePath, `NODE_ENV=dev\nSRC=${src}\nSRC_LANG=${useTs ? 'ts' : 'js'}`);
     // record the project language in an existing .env too (never overwrites
     // a value the user already set)
@@ -182,6 +184,7 @@ module.exports = ({ rootDirectory, src, srcLang, expressVersion, log = console.l
     checkCreateFile(path.join(_src_dir, 'lang'), 'hi');
     checkCreateFile(path.join(_src_dir, 'routes'), '');
     checkCreateFile(path.join(_src_dir, 'helpers'), '');
+    checkCreateFile(path.join(_src_dir, 'helpers'), 'authenticate');
     checkCreateFile(path.join(_src_dir, 'activities'), '');
     checkCreateFile(path.join(_src_dir, 'models'), '');
     checkWriteText(
@@ -197,12 +200,12 @@ module.exports = ({ rootDirectory, src, srcLang, expressVersion, log = console.l
     checkWriteText(path.join(rootDirectory, '.cloudignore'), gitignoreBase);
 
     checkWriteText(
-        path.join(rootDirectory, 'readme.md'),
+        path.join(rootDirectory, 'README.md'),
         DEFAULT_DATA['readme']
     );
     checkWriteText(
-        path.join(rootDirectory, 'CLAUDE.md'),
-        fs.readFileSync(path.join(__dirname, 'CLAUDE.md')).toString()
+        path.join(rootDirectory, 'AGENT.md'),
+        fs.readFileSync(path.join(__dirname, 'AGENT.md')).toString()
     );
     checkWriteText(
         path.join(rootDirectory, 'favicon.svg'),

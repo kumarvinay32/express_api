@@ -1,3 +1,42 @@
+# @krvinay/express_api v3.0.0
+
+Security-hardened major release removing deprecated `req.db`/`req.dbConnection()` APIs, adding dynamic HMAC-SHA256 auth with binary `AES-256-GCM` encryption and NDJSON row streaming for `database-proxy`, exposing `conn.queryStream()`, and closing all critical/high audit findings from `v2.2.0`.
+
+## 💥 Breaking changes
+
+- **Removed `req.db` and `req.dbConnection()`** (deprecated since `v2.1.0`). Use `req.getConnectionORM(db_name?)` for models/`Op`/`QueryTypes` and `req.getConnection(db_name?).connection` for the raw Sequelize instance.
+- **Removed `global.formatMessage`.** Use `req.formatMessage(...)` per request (eliminates cross-request language races).
+- **Removed `util.md5()` and `util.SHA1()`.** Use `util.sha256()` (or Node's `crypto` module directly).
+- **`bindDatabase` and `bindUtil` now default to `false`** (in both runtime config and newly scaffolded `appConfig` templates). Explicitly set `bindDatabase: true` / `bindUtil: true` in `appConfig` to attach `req.getConnection()`, `req.getConnectionORM()`, `req.closeConnection()`, and `req.util`.
+- **`req.data` precedence flipped:** `{ ...req.query, ...req.body }` — POST body fields can no longer be overridden by URL query parameters.
+- **`multipleStatements` defaults to `false`** (direct MySQL and proxy). `MySqlUtil._createQuery` no longer prepends `SELECT 1;` while preserving the exact `querySync()` return format via `QueryTypes.RAW`.
+- **Proxy protocol upgraded:** proxy connections require `token: "<tokenId>.<secret>"` (or a function returning it) and an `http(s)://` `host` URL, sending dynamic HMAC-SHA256 tokens, `AES-256-GCM`-encrypted binary payloads, and NDJSON row streams.
+- **Strict path containment:** `languageHandler`, `req.writeLog()`, thread `activity` loading, and `getConnectionORM({ models })` reject traversal/symlink escapes.
+- **CORS wildcard hardening:** `https://*.example.com` matches HTTPS only and rejects common multi-part public suffixes (`*.co.uk`, `*.com.au`, etc.).
+
+## ✨ New
+
+- **`conn.queryStream(sql, ...params)`** — returns an `objectMode` Node `Readable` stream on both proxy (encrypted NDJSON with backpressure) and direct MySQL connections.
+- **Dynamic encrypted proxy transport** — two-part `tokenId.secret` credential, per-request `HKDF-SHA256` derived keys, binary `AES-256-GCM` request/response frames with `frameSeq` + `isFinal` AAD anti-truncation/reorder, keep-alive pooling, request timeouts, `X-Proxy-Client: express_api/3.0.0`, and full Sequelize / `MySqlUtil` transaction pinning (`SET TRANSACTION ISOLATION LEVEL`, `START TRANSACTION`/`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`/`ROLLBACK TO`).
+- **`util.sha256(str)`** and `APP_ROOT` root-directory resolution override.
+- **Built-in `node --test` test suite.**
+- **Updated peer dependency ranges:** `@types/express@>=4.17.0`, `dotenv@>=17.2.0`, `express@>=4.21.0`, `mysql2@>=2.3.3`, `sequelize@>=6.0.0`.
+- **`whitelist_urls` template changed to `Set`:** JS/TS `appConfig` templates and `AGENT.md` now use `whitelist_urls: new Set(['user/login'])`, and per-request config cloning preserves `Set` instances.
+
+## 🔧 Security & correctness fixes
+
+- Fixed path traversal in `languageHandler.js`, `req.writeLog()`, `lib/threads/subProcess.js`, and `getConnectionORM({ models })`.
+- Fixed prototype pollution in `util.obj_merge()` / `util.combine()` and non-own-property method execution in thread workers.
+- Redacted proxy token from `connection.config.user`; stopped emitting unhandled `'error'` events on `ProxyConnection`.
+- Fixed `closeConnection()` to evict matching `req._ormCache` entries; replaced the hard ad-hoc connection cap with uncapped `Map`-backed caching, ad-hoc pool defaults `{ min: 0, max: 10, idle: 30000, acquire: 30000, evict: 1000 }`, configurable `adhocIdleTtlMs` (default 10 min) idle-TTL eviction, and safe close that defers closing while pool connections are still borrowed.
+- Masked all DB/proxy errors via `db_error_message`; prevented `res.redirectUrl` open redirects in production and fixed `?`/`&` joining.
+- Validated `X-Request-ID`/`X-Correlation-ID`; restricted `remote-addr` header trust to Express `trust proxy`; emitted HSTS only on HTTPS / `forceHsts`.
+- Fixed `res.json({ data: null })` crash, `generate_password()` infinite loop (now supports arbitrary lengths with uniform repeating sampling), `favicon.js` Express 5 path & `HEAD` body, `console_log` strict-mode binding, `subProcess.js` case-insensitive `req.get()`, `execSync` → `execFileSync` in scaffolder, and CLI flag parsing.
+- Thread workers are uncapped unless `EXPRESS_API_MAX_THREADS` is set; when reached, callers receive HTTP `503` (`code: 'THREAD_LIMIT_REACHED'`) with a user-friendly message.
+- Hardened JS/TS scaffold templates (`allowedOrigins: []`, redacted loggers, `1mb` JSON limit, sane TS pool defaults, auth/cookie headers stripped in helper thread calls).
+
+---
+
 # @krvinay/express_api v2.2.0
 
 Adds `req.closeConnection()` (and standalone `mysql.closeConnection()`) to close and evict cached ad-hoc database connections, and removes the `postinstall` script for clean, silent package installations.

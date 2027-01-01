@@ -66,14 +66,9 @@ declare class util {
     static mapTree(data: any[], all?: boolean): object[];
 
     /**
-     * Convert plain text to its MD5 hex string.
+     * Convert plain text to its SHA-256 hex digest.
      */
-    static md5(str: string): string;
-
-    /**
-     * Convert plain text to its SHA1 hex string.
-     */
-    static SHA1(str: string): string;
+    static sha256(str: string): string;
 
     /**
      * Returns a random UUID v4 string.

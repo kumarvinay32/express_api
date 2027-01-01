@@ -33,13 +33,10 @@ module.exports = (req) => {
          */
 
         // Attach common utility helpers to \`req.util\`
-        bindUtil: true,
+        bindUtil: false,
 
-        // Attach database helpers: req.getConnection(), req.getConnectionORM() (and the deprecated req.db / req.dbConnection() — removed in v3)
-        bindDatabase: true,
-
-        // true: req.db is not created at all; req.getConnection()/req.getConnectionORM() still work
-        disableSequelizeORM: false,
+        // Attach database helpers: req.getConnection(), req.getConnectionORM(), req.closeConnection()
+        bindDatabase: false,
 
 
         /**
@@ -91,11 +88,11 @@ module.exports = (req) => {
             "Server": "Unknown"
         },
 
-        // Allowed CORS origins
-        allowedOrigins: ['*'],
+        // Allowed CORS origins (explicit allowlist — never use '*' in production)
+        allowedOrigins: [],
 
         // Allowed HTTP methods for CORS
-        allowedMethods: 'GET, POST, OPTIONS',
+        allowedMethods: 'GET, POST, PUT, DELETE, OPTIONS',
 
         // Whitelisted request headers accepted from clients like token etc
         allowedHeaders: [],
@@ -135,9 +132,9 @@ module.exports = (req) => {
          */
 
         // URLs that do NOT require token-based authentication
-        whitelist_urls: [
+        whitelist_urls: new Set([
             "user/login"
-        ]
+        ])
     };
 
 
@@ -174,33 +171,43 @@ module.exports = (req) => {
          * Build structured log object for auditing and debugging
          */
         const log = {
-            url: req.getEnv('req-url'),
+            url: req.getEnv('url'),
             method: req.method,
-            begin: req.begin_timestamp,
-            end: req.end_timestamp,
             execution_duration,
             remote_addr: req.getEnv("remote-addr"),
-            referer: req.getEnv('referer'),
             user_agent: req.getEnv('user-agent'),
-            req_params: JSON.stringify(req.params),
-            req_data: JSON.stringify(req.data),
-            res_data: JSON.stringify(
-                res || (err ? { error: err.message } : {})
-            )
+            status: res && typeof res === 'object' ? res.code : undefined,
+            error_code: err ? (err.code || err.name) : undefined
         };
 
-        // Log every request/response pair
+        // Log metadata only (avoid dumping raw req.data / res_data / credentials / PII)
         console.log('req_res', log);
 
-        /**
-         * Error-specific logging
-         * - Sequelize errors are logged separately for DB debugging
-         * - Other errors are logged with full stack traces
-         */
-        if (err && err.name && err.name.includes("Sequelize")) {
-            console.log('mysql_error', err.stack);
+        const isDbError = Boolean(
+            err && (
+                err.isDatabaseError ||
+                (typeof err.name === 'string' && err.name.includes('Sequelize')) ||
+                err.sqlState ||
+                typeof err.errno === 'number'
+            )
+        );
+        if (isDbError) {
+            console.log('mysql_errors', {
+                ...log,
+                name: err.name,
+                code: err.code,
+                errno: err.errno,
+                sqlState: err.sqlState,
+                message: err.message,
+                stack: err.stack
+            });
         } else if (err) {
-            console.log('error', err.stack);
+            console.log('errors', {
+                ...log,
+                name: err.name,
+                message: err.message,
+                stack: err.stack
+            });
         }
     };
 
@@ -212,18 +219,18 @@ module.exports = (req) => {
 };
 `;
 
-const database = `/** ===Define Database Connections=== */
+const database = `/** ===Define Database Connections (read credentials from process.env)=== */
 module.exports = {
     default: {
-        /** Connection credentials */
-        host: 'localhost',
-        username: 'database_user',
-        password: 'password',
-        database: 'database_name',
+        /** Connection credentials from environment variables */
+        host: process.env.DB_HOST || 'localhost',
+        username: process.env.DB_USER,
+        password: process.env.DB_PASSWORD,
+        database: process.env.DB_NAME,
 
         /** Optional proxy database configuration */
-        // token: '<authentication token of proxy database server>',
-        // host: '<proxy host URI>', // Example: https://db.test.in
+        // token: process.env.PROXY_DB_TOKEN, // "<tokenId>.<secret>" (dynamic HMAC + AES-256-GCM)
+        // host: process.env.PROXY_DB_URL,    // "https://proxy.example.com/db-slug"
 
         connectTimeout: 60 * 1000,
         pool: { min: 2, max: 20, idle: 30000, acquire: 30000, evict: 1000 },
@@ -232,19 +239,22 @@ module.exports = {
 };
 
 /** === MySQL Logger === */
-function mysql_log(sql, benchmark) {
-    console.log('sql', \`\${benchmark}::\${sql}\`);
+function mysql_log(_sql, benchmark) {
+    // Log timing only by default to avoid leaking inline query parameters / PII
+    if (process.env.NODE_ENV !== 'production') {
+        console.log('sql_ms', benchmark);
+    }
 }`;
 
 const hi = `module.exports = {
-    notFoundMessage: \`ए पी आई "?" नहीं मिला।\`,
+    API_NOT_FOUND: \`ए पी आई "?" नहीं मिला।\`,
     MYSQL_ERROR: \`हमें कुछ तकनीकी कठिनाइयों का सामना करना पड़ रहा है, कृपया बाद में प्रयास करें।\`,
     UNAUTHORIZED: \`अनाधिकृत उपयोग।\`,
     APP_WORKING: \`काम कर रहा है...\`,
 }`;
 
 const en = `module.exports = {
-    notFoundMessage: \`API "?" not found.\`,
+    API_NOT_FOUND: \`API "?" not found.\`,
     MYSQL_ERROR: \`We are facing some technical difficulties, Please try later.\`,
     UNAUTHORIZED: \`Unauthorized access.\`,
     APP_WORKING: \`Working...\`,
@@ -252,6 +262,7 @@ const en = `module.exports = {
 
 const routes = `const routes = require('express').Router();
 const util = require("../helpers");
+const authenticate = require("../helpers/authenticate");
 
 /** 
  * Construct path to Route actions.
@@ -266,12 +277,61 @@ routes.all("/", (req, res, next) => {
     });
 });
 
+routes.use(authenticate());
+
 routes.all("/thread", async (req, res, next) => {
     const tresp = await util.execNewThreadSync(req);
     res.json(tresp);
 });
 
 module.exports = routes;`;
+
+const authenticate = `const normalizeUrl = (value) => String(value || '').replace(/^\\/+|\\/+$/g, '').toLowerCase();
+
+const isWhitelisted = (whitelist, reqUrl) => {
+    const target = normalizeUrl(reqUrl);
+    if (whitelist instanceof Set) {
+        for (const entry of whitelist) {
+            if (normalizeUrl(entry) === target) return true;
+        }
+        return false;
+    }
+    if (Array.isArray(whitelist)) {
+        return whitelist.some((entry) => normalizeUrl(entry) === target);
+    }
+    return false;
+};
+
+module.exports = (options = {}) => {
+    return async function (req, res, next) {
+        try {
+            if (req.method === 'OPTIONS') return next();
+            req.auth = null;
+            const req_url = req.getEnv('url');
+            const auth_check = !isWhitelisted(req.config?.whitelist_urls, req_url);
+            if (auth_check) {
+                const authHeader = String(req.getEnv('Authorization') || '');
+                const match = authHeader.match(/^Bearer\\s+(.+)$/i);
+                const token = match ? match[1].trim() : '';
+                if (!token) {
+                    const err = new Error('UNAUTHORIZED');
+                    err.statusCode = 401;
+                    throw err;
+                }
+                /** Write your authentication logic here (verify token and populate req.auth). */
+                const err = new Error('Authentication middleware is not configured.');
+                err.statusCode = 501;
+                throw err;
+            }
+            next();
+        } catch (error) {
+            if (error?.statusCode !== 501) {
+                req.forceLogin = true;
+            }
+            next(error);
+        }
+    };
+};`;
 
 const helpers = `const util = require("@krvinay/express_api/util");
 const threads = require("@krvinay/express_api/threads");
@@ -287,7 +347,11 @@ class commonFunctions extends util {
      * @param {Function} callback callback function containing error and response as parameter.
      */
     static execNewThread(req, activity = 'index', execFunction = 'main', payload = {}, callback) {
-        threads(activity, execFunction, payload, { ...req.headers }, (err, resp) => {
+        // Do not forward sensitive auth/cookie headers to background workers by default
+        const safeHeaders = { ...req.headers };
+        delete safeHeaders.authorization;
+        delete safeHeaders.cookie;
+        threads(activity, execFunction, payload, safeHeaders, (err, resp) => {
             callback(err, resp);
         });
     }
@@ -362,17 +426,44 @@ module.exports = mysql.getConnection();
 // module.exports = mysql.getConnectionORM('default');`;
 
 const server = `require("dotenv").config({ quiet: true });
-const server = require('express')();
-const { json, urlencoded } = require('express');
-const default_port = 8080;
+const http = require("http");
+const express = require("express");
+const { json, urlencoded } = express;
+const server = express();
+const PORT = Number(process.env.PORT) || 8080;
 
-server.use(json({ limit: '50mb', extended: true }));
-server.use(urlencoded({ limit: '50mb', extended: true }));
+server.use(json({ limit: '1mb' }));
+server.use(urlencoded({ limit: '1mb', extended: true }));
 server.use(require("@krvinay/express_api"));
 
-server.listen(process.env.PORT || default_port, () => {
-    console.log("Server running on port " + (process.env.PORT || default_port));
-});`;
+const httpServer = http.createServer(server);
+
+let isShuttingDown = false;
+async function shutdown(signal) {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.info(\`\\n\${signal} received — beginning graceful shutdown…\`);
+
+    httpServer.close(async () => {
+        console.info('HTTP server closed.');
+        process.exit(0);
+    });
+
+    setTimeout(() => {
+        console.error('Shutdown timed out — forcing exit');
+        process.exit(1);
+    }, 15_000).unref();
+}
+
+httpServer.on('error', (err) => {
+    console.error(\`HTTP server error: \${err.message}\`);
+    process.exit(1);
+});
+
+httpServer.listen(PORT, () => console.info(\`Server running on http://127.0.0.1:\${PORT}\`));
+
+process.on("SIGTERM", () => shutdown("SIGTERM"));
+process.on("SIGINT", () => shutdown("SIGINT"));`;
 
 const readme = `# API Development Guide
 
@@ -410,20 +501,11 @@ src/
 6. **Logging** - Logs are generated in \`src/logs/\`
 
 
-## Claude AI Agent
+## AI Agent Guide
 
-This project includes \`CLAUDE.md\` a built-in agent guide that instructs Claude how to write APIs using this package's exact patterns, conventions, and architecture.
+This project includes \`AGENT.md\` — a built-in guide instructing AI coding agents how to write APIs using this package's exact v3.0.0 patterns, conventions, and security rules.
 
-### Enhance your workflow with Claude Code
-
-Place \`CLAUDE.md\` inside \`.claude/\` so Claude Code loads it automatically as project context every time you open this project:
-
-\`\`\`sh
-mkdir -p .claude
-cp CLAUDE.md .claude/CLAUDE.md
-\`\`\`
-
-Once in place, Claude will automatically follow all conventions \`req.data\` usage, \`next(err)\` error handling, response envelope format, i18n key patterns, thread/activity structure, and database access patterns without needing explicit prompting.
+Place or reference \`AGENT.md\` in your coding agent's project-context config so it automatically follows conventions like \`req.data\` usage, \`next(err)\` error handling, response envelope format, i18n key patterns, thread/activity structure, and database access patterns without needing explicit prompting.
 
 ## Additional Resources
 
@@ -461,8 +543,6 @@ package-lock.json
 *.xls
 *.xlsx
 *.zip
-*/config/*.*
-!*/config/appConfig.js
 ecosystem.config.js
 # IDE and editor specific files #
 #################################
@@ -485,4 +565,4 @@ ehthumbs.db
 Thumbs.db
 `;
 
-module.exports = { appConfig, database, hi, en, routes, helpers, activities, models, server, readme, favicon, gitignore };
+module.exports = { appConfig, database, hi, en, routes, helpers, authenticate, activities, models, server, readme, favicon, gitignore };

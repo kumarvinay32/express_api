@@ -1,46 +1,101 @@
 # Express API Microservice
 
-A comprehensive Node.js API microservice framework built on Express, MySQL2, and Sequelize. This package provides a complete, production-ready setup to rapidly develop robust APIs — in JavaScript or TypeScript.
+A security-hardened Node.js API microservice framework built on Express, MySQL2, and Sequelize — engineered for **encrypted proxy database connections** (no more VPNs or exposed MySQL ports for developers: each request dynamically generates a short-lived, single-use HMAC-SHA256 token while the shared secret is never transmitted over the network, paired with binary AES-256-GCM payload encryption, NDJSON row streaming, and pinned transactions) alongside direct and multi-tenant MySQL pools. Ships with robust, production-ready security defaults (strict path containment, fail-closed auth scaffolding, SQL and prototype-pollution guards, hardened CORS/headers, error masking, and redacted logging) for rapidly building APIs in JavaScript or TypeScript.
 
-## 🆕 What's new in v2.2.0
+Includes **`conn.queryStream()`** for processing huge datasets incrementally in chunks with backpressure and constant memory usage — directly from MySQL or seamlessly over the encrypted proxy.
 
-- **`closeConnection()` for ad-hoc connections** — asynchronously close and evict cached ad-hoc database connection pools by passing the credentials object, available via `req.closeConnection()` and the standalone `mysql.closeConnection()` export, releasing idle connections and memory (see [Database access](#-database-access))
+## 🆕 What's new in v3.0.0
+
+- **Removed deprecated APIs:** `req.db`, `req.dbConnection()`, `global.formatMessage`, `util.md5()`, and `util.SHA1()` are removed — see [Migrating to v3](#-migrating-to-v3)
+- **Opt-in bindings by default:** `bindDatabase` and `bindUtil` now default to `false` in both runtime config and newly scaffolded `appConfig` templates (explicitly set `true` when needed)
+- **Dynamic encrypted proxy transport & streaming:** proxy connections use a two-part `<tokenId>.<secret>` credential with per-request `HMAC-SHA256` dynamic auth, `HKDF-SHA256` derived keys, binary `AES-256-GCM` request/response encryption, framed NDJSON row streaming, keep-alive pooling, request timeouts, `X-Proxy-Client: express_api/3.0.0`, and full Sequelize / `MySqlUtil` transaction pinning
+- **`conn.queryStream(sql, ...params)`** — public `objectMode` Node `Readable` stream on both proxy (encrypted NDJSON with backpressure) and direct MySQL connections
+- **No `SELECT 1;` insert hack & safer SQL default:** `MySqlUtil._createQuery` no longer prepends `SELECT 1;` (preserving the exact `querySync()` return format via `QueryTypes.RAW`), and `multipleStatements` now defaults to `false`
+- **Hardened ad-hoc multi-tenant caching:** uncapped `Map`-backed caching for independent tenant MySQL hosts, ad-hoc pool defaults `{ min: 0, max: 10, idle: 30000, acquire: 30000, evict: 1000 }`, configurable `adhocIdleTtlMs` (default 10 min) idle-TTL eviction, and safe close that defers closing while connections are borrowed; `closeConnection()` now also evicts matching `req._ormCache` entries
+- **Security hardening across the framework:** strict path-containment checks in `languageHandler`, `req.writeLog()` (sync, CRLF-escaped strings), thread `activity` loading, `SRC` validation, and `getConnectionORM({ models })`; `SqlString` scalar `?` object-expansion protection (only `SET ?` expands plain objects) and `Object.hasOwn()` guards; `ConfigError` on unknown explicit `db_name`; opt-in `logQueryParameters`; fail-closed JS/TS `helpers/authenticate` scaffold (`database.js` reads credentials from `process.env`); prototype-pollution guards in `util`; CORS wildcard scheme/port/public-suffix validation (incl. PaaS suffixes); HTTPS-only HSTS; validated trace headers; `trust proxy`-aware `remote-addr`; `req.data` body-over-query precedence; production error masking regardless of `responseErrorCode: 422`; open-redirect guards enforced in all environments; query-stripped 404 messages; proxy buffering/line-length bounds, wall-clock deadlines, and weak-secret warnings; `execFileSync` in the scaffolder; hardened JS/TS templates (`allowedOrigins: []`, redacted loggers, `1mb` body limits, auth/cookie headers stripped in helper thread calls)
+- **Utilities & threads:** added `util.sha256()`, removed length limit in `util.generate_password()` (uniform `crypto.randomInt()` sampling), optional `EXPRESS_API_MAX_THREADS` (uncapped unless set; HTTP `503` user-friendly message when reached), `SIGKILL` escalation on timeout, `APP_ROOT` root-directory override, and a built-in `node --test` suite
+- **Updated peer dependencies:** `@types/express@>=4.17.0`, `dotenv@>=17.2.0`, `express@>=4.21.0`, `mysql2@>=2.3.3`, `sequelize@>=6.0.0`
+
+<details>
+<summary>What's new in v2.2.0</summary>
+
+- **`closeConnection()` for ad-hoc connections** — asynchronously close and evict cached ad-hoc database connection pools by passing the credentials object, available via `req.closeConnection()` and the standalone `mysql.closeConnection()` export
 - **Clean installations** — removed the `postinstall` script from `package.json` for completely silent, script-free installs during `npm install` and CI/CD runs
+
+</details>
 
 <details>
 <summary>What's new in v2.1.0</summary>
 
-- **Breaking: `mysql.db` and `mysql.dbConnection` removed from the standalone `@krvinay/express_api/mysql` export** — use `mysql.getConnectionORM('default')` instead (see [Database access](#-database-access)). `req.db` / `req.dbConnection` / `req.db.getConnection` on the per-request `req` object keep working (but see the deprecations below)
-- **`req.getConnectionORM()`** — new function that loads Sequelize models into an isolated object (`orm.<ModelName>`) instead of the shared `req.db`, so loading a model folder for an ad-hoc/tenant connection can't overwrite models loaded elsewhere. Works for configured databases too — `req.getConnectionORM('default')` — with its own independent model bindings (see [Database access](#-database-access))
-- **Ad-hoc database credentials** — `getConnection()` now accepts a credentials object to connect to a database that isn't declared in `src/config/database.js`, with automatic per-credential connection caching (see [Database access](#-database-access))
-- **`disableSequelizeORM` config flag** — set `disableSequelizeORM: true` in `appConfig.js` when you only need raw SQL: `req.db` is then not created at all (`undefined`). Database connections are still opened, and `req.getConnection()` / on-demand `req.getConnectionORM()` keep working regardless
-- **Deprecated: `req.db` and `req.dbConnection()`** — everything exposed on `req.db` (models, `sequelize`, `Op`, `QueryTypes`, `<db_name>_connection`, `getConnection`) and the `req.dbConnection()` helper are deprecated and **will be removed in v3.0.0**. Use `req.getConnectionORM(db_name?)` for models/`Op`/`QueryTypes` and `req.getConnection(db_name?).connection` for the raw Sequelize instance. Both still work throughout v2.x — a one-time `DeprecationWarning` is emitted on first use of each
-- **Fix:** Sequelize model loading now runs synchronously and fully completes during startup, closing a race window where requests could arrive before `req.db` was populated
-- **Fix:** `util.pluralize`/`util.singularize` — uninflected words (`sheep`, `fish`, `news`, `series`, …) were being inflected anyway, and some singularize rules leaked a literal `$2` into the result (`series` → `s$2eries`)
-- **Fix:** `util.get_ipv4_addr` now finds the IPv4 address in a comma-separated list (e.g. an `X-Forwarded-For` chain) — previously only the first comma was handled — and non-numeric segments (`a.b.c.d`) are no longer accepted as IPv4
-- **Fix:** `util.generate_password` — a charset typo duplicated `a` and made `z` unreachable in alphanumeric passwords
-- **Fix:** `util.underscore` no longer throws on strings without an uppercase letter; `util.format`/`req.formatMessage` no longer drop falsy placeholder values (`0`, `false`)
-- **Fix:** `res.json(null)` (or any JSON scalar) no longer crashes the auto-format response pipeline — scalars are wrapped as `data`
-- **Fix:** thread calls without a callback no longer crash the parent process when the child responds; error-handler redirects URL-encode the error message; nested `req.writeLog` paths (`'payments/refunds'`) now work on Windows too
+- **Breaking: `mysql.db` and `mysql.dbConnection` removed from the standalone `@krvinay/express_api/mysql` export** — use `mysql.getConnectionORM('default')` instead
+- **`req.getConnectionORM()`** — loads Sequelize models into an isolated object (`orm.<ModelName>`) instead of the shared `req.db`
+- **Ad-hoc database credentials** — `getConnection()` accepts a credentials object with automatic per-credential caching
+- **`disableSequelizeORM` config flag** — opted out of `req.db` (obsoleted by `req.db` removal in v3.0.0)
+- **Deprecated: `req.db` and `req.dbConnection()`** — removed in v3.0.0
+- Synchronous model loading, response scalar wrapping, `util` regex/charset fixes, optional thread callbacks, URL-encoded error redirects, and cross-platform nested `writeLog` paths
 
 </details>
 
 <details>
 <summary>What's new in v2.0.0</summary>
 
-- **First-class TypeScript support** — every application file can be `.js` or `.ts`; the installer scaffolds TypeScript projects and full typings ship with the package (see [TypeScript Support](#-typescript-support))
-- **`npx express-api init`** — interactive scaffolding CLI (source dir, language, Express version) that scaffolds the project, records the dependencies at your chosen versions in `package.json`, and installs them — nothing runs automatically on `npm install`
-- **Hardened runtime** — thread workers report crashes instead of hanging, CORS preflight no longer crashes on missing config, invalid HTTP codes are sanitized, `util.mt_rand`/`generate_password` use cryptographically secure randomness, and the undeclared `uuid` dependency was replaced with Node's built-in `crypto.randomUUID`
-- **Your project owns its dependencies** — `express`, `sequelize`, and `mysql2` are no longer pre-installed by npm; `npx express-api init` installs them at the versions you choose and records them in your `package.json` (see [Installation](#-installation))
-- **Express 4 and 5 compatible** — the accepted `express` range is `^4.21.2 || ^5.0.0`
-- **Async route errors are caught** — a rejected `async` handler is forwarded to the framework's error handler and returns the standard error envelope, on Express 4 too (which natively ignores handler promises). `try/catch + next(err)` still works and is still recommended for custom handling
-- **Breaking:** the deprecated `util`, `threads`, and `mysql` properties on the main export were removed — see [Migrating to v2](#-migrating-to-v2)
+- **First-class TypeScript support** — `.js`, `.cjs`, `.ts`, and `.cts` supported interchangeably
+- **`npx express-api init`** — interactive scaffolding CLI that records dependencies at your chosen versions and installs them
+- **Express 4 and 5 compatible** — `express@^4.21.2 || ^5.0.0` with async error bridging
+- **Breaking:** deprecated `util`, `threads`, and `mysql` properties removed from the main export — use subpath imports
 
 </details>
 
-## 🚚 Migrating to v2
+## 🚚 Migrating to v3
 
-The properties attached to the main export (deprecated since v1) were removed. Import the subpath modules instead:
+| Area | v2.x | v3.0.0 |
+|------|------|--------|
+| Models / `Op` / `QueryTypes` | `req.db.User`, `req.db.Op`, `req.db.QueryTypes` | `const orm = req.getConnectionORM('default'); orm.User`, `orm.Op`, `orm.QueryTypes` |
+| Raw Sequelize instance | `req.dbConnection('default')` / `req.db.getConnection()` | `req.getConnection('default').connection` |
+| App config bindings | `bindDatabase` & `bindUtil` defaulted to `true` | Default to `false` — explicitly set `bindDatabase: true` / `bindUtil: true` in `appConfig` |
+| Language formatting | `global.formatMessage('KEY')` | `req.formatMessage('KEY')` |
+| Hashing utilities | `util.md5()` / `util.SHA1()` | `util.sha256()` (or Node `crypto`) |
+| Request payload precedence | `req.data` (`query` overwrote `body`) | `req.data` (`body` wins over `query`) |
+| Direct MySQL `multipleStatements` | Enabled by default | Disabled by default — set `multipleStatements: true` in `src/config/database.js` / `database.ts` (and on the proxy slug if using `database-proxy`) only for connections running stacked multi-statement queries |
+| Proxy configuration | `token: "<static-token>"` | `host: "https://proxy.example.com/<slug>"`, `token: "<tokenId>.<secret>"` (dynamic HMAC + `AES-256-GCM` streaming) |
+| Ad-hoc pool defaults | `{ min: 2, max: 20, ... }` | `{ min: 0, max: 10, idle: 30000, acquire: 30000, evict: 1000 }` + `adhocIdleTtlMs` idle-TTL eviction |
+| CORS wildcards | Scheme-agnostic | Exact scheme + port match; blocks common multi-part public suffixes (`*.co.uk`, etc.) |
+
+```js
+// ❌ v2 (removed in v3.0.0)
+const user = await req.db.User.findOne({ where: { id } });
+const raw = req.dbConnection('default');
+const msg = global.formatMessage('WELCOME', name);
+const digest = req.util.md5(input);
+
+// ✅ v3.0.0 (with bindDatabase: true, bindUtil: true in appConfig)
+const orm = req.getConnectionORM('default');
+const user = await orm.User.findOne({ where: { id } });
+const raw = req.getConnection('default').connection;
+const msg = req.formatMessage('WELCOME', name);
+const digest = req.util.sha256(input);
+```
+
+> [!IMPORTANT]
+> **Multi-statement queries (`multipleStatements`):** In `v3.0.0`, `multipleStatements` defaults to `false`. If your project executes stacked queries (multiple SQL statements separated by `;` in a single `querySync()` / `query()` call), explicitly enable it **only on the specific connection** that requires it in `src/config/database.js` or `src/config/database.ts`:
+>
+> ```js
+> // src/config/database.js (or .ts)
+> default: {
+>     host: process.env.DB_HOST,
+>     username: process.env.DB_USER,
+>     password: process.env.DB_PASSWORD,
+>     database: process.env.DB_NAME,
+>     multipleStatements: true, // required only if this DB runs stacked multi-queries
+> }
+> ```
+>
+> If those queries go through `database-proxy`, also set `"multipleStatements": true` on that database slug in the proxy server's `databases.json`.
+
+<details>
+<summary>Older migration guides (v1 → v2 → v2.1)</summary>
+
+### Migrating to v2
 
 ```js
 // ❌ v1 (removed)
@@ -49,21 +104,13 @@ api.util.pluralize('user');
 api.threads('index', 'main', payload, headers, callback);
 api.mysql.getConnection();
 
-// ✅ v2
+// ✅ v2+
 const util = require("@krvinay/express_api/util");
 const threads = require("@krvinay/express_api/threads");
 const mysql = require("@krvinay/express_api/mysql");
-
-util.pluralize('user');
-threads('index', 'main', payload, headers, callback);
-mysql.getConnection();
 ```
 
-Everything else is backward compatible: `server.use(require("@krvinay/express_api"))`, the `req` API, response envelope, configs, and scaffolded project layout are unchanged.
-
-## 🚚 Migrating to v2.1
-
-Only the standalone `@krvinay/express_api/mysql` export changed — `.db` and `.dbConnection` were removed from it. Replace the old model-loading pattern with `getConnectionORM`:
+### Migrating to v2.1
 
 ```js
 // ❌ v2.0 (removed, standalone mysql export only)
@@ -71,29 +118,26 @@ const models = mysql.db;
 models.connection = models.getConnection();
 module.exports = models;
 
-// ✅ v2.1
+// ✅ v2.1+
 module.exports = mysql.getConnectionORM('default');
 ```
 
-`req.db`, `req.dbConnection()`, and `req.db.getConnection()` on the per-request `req` object keep working unchanged in v2.1 — no immediate changes needed there. Note that `req.db` and `req.dbConnection()` are now deprecated (removal planned for v3.0.0), so prefer `req.getConnectionORM()` and `req.getConnection().connection` in new code.
-
-Everything else is unchanged: `req.db.<ModelName>`, `req.getConnection(db_name)`, route/model/config conventions, and the scaffolded project layout all continue to work as before.
+</details>
 
 ## ✨ Features
 
 - **🚀 Guided Setup** - `npx express-api init` scaffolds a complete project structure
-- **📊 Auto Response Formatting** - Consistent API response structure out of the box
-- **🗄️ Flexible Database Support** - Powered by MySQL2 and Sequelize with connection pooling. Supports MySQL1-style callback query syntax (`connection.query(sql, callback)`) without any code changes
-- **🛠️ Configurable Error Messages** - Customize database error messages to match your needs
-- **🌍 Multilingual Support** - Built-in internationalization for response messages
-- **📝 Response Logger Hook** - Configurable logging for all API responses
-- **⚡ Thread Support** - Execute functions asynchronously with minimal code changes. Accepts an optional `timeout` (ms) — if the child process does not respond in time it is killed and the callback receives an error
-- **🔍 Thread Logging** - Enhanced debugging capabilities for threaded operations
-- **📚 Helper Function Library** - Pre-built utilities to accelerate API development
-- **📄 File Logging** - Generate log files instead of console output
-- **🔐 Response Header Management** - Built-in CORS and header configuration (no additional packages needed)
-- **🟦 First-class TypeScript Support** - Write your app in JavaScript or TypeScript (or mix both). All application files (`appConfig`, `database`, routes, models, helpers, lang, activities) can be `.js` or `.ts`. `npx express-api init` scaffolds `.ts` sources for TypeScript projects, and full typings (including the enriched `req` object) ship with the package
-- **🤖 Claude AI Agent Ready** - Ships with `CLAUDE.md` — a complete agent guide so Claude Code knows your project's exact API patterns, conventions, and architecture without any prompting
+- **📊 Auto Response Formatting** - Consistent API response structure out of the box (with `req.data = { ...req.query, ...req.body }` body-over-query precedence)
+- **🗄️ Flexible Database Support** - Powered by MySQL2 and Sequelize with connection pooling, raw SQL callback/async wrappers (`MySqlUtil`), streaming (`queryStream()`), and encrypted streaming proxy support (`database-proxy`)
+- **🛠️ Configurable Error Messages** - `db_error_message` masks Sequelize, raw `mysql2`, and proxy database errors consistently
+- **🌍 Multilingual Support** - Built-in, traversal-safe internationalization via `req.formatMessage()`
+- **📝 Response Logger Hook** - Configurable logging for all API responses (redacted by default in templates)
+- **⚡ Thread Support** - Execute activities asynchronously in forked child processes with optional `timeout` (ms), `SIGKILL` escalation, path-containment checks, and optional `EXPRESS_API_MAX_THREADS` concurrency limit
+- **📚 Helper Function Library** - Pre-built utilities (`pluralize`, `sha256`, `uuid`, `generate_password`, safe `obj_merge`/`combine`, date helpers, …)
+- **📄 File Logging** - Traversal-safe synchronous file logging inside `src/logs/` via `req.writeLog()`
+- **🔐 Response Header Management** - Built-in strict CORS and security headers (HTTPS-only HSTS, validated `X-Request-ID` / `X-Correlation-ID`)
+- **🟦 First-class TypeScript Support** - `.js`, `.cjs`, `.ts`, and `.cts` sources loaded interchangeably with full typings
+- **🤖 AI Agent Ready** - Ships with `AGENT.md` describing the framework's v3.0.0 patterns, conventions, and security rules
 
 ## 📦 Installation
 
@@ -101,22 +145,16 @@ Everything else is unchanged: `req.db.<ModelName>`, `req.getConnection(db_name)`
 
 Installing `@krvinay/express_api` pulls in **only the framework itself — zero dependencies**. `express`, `sequelize`, `mysql2`, and `dotenv` are declared as *optional peers*, so npm does **not** pre-install them — instead, `npx express-api init` asks which Express version you want and then installs everything at your chosen versions:
 
-- `express` — `4`, `5`, or an exact version, exactly as you answered (both Express 4 `^4.21.2` and Express 5 `^5.0.0` are supported; rejected `async` route handlers reach the error handler on either)
+- `express` — `4`, `5`, or an exact version (accepts `express@>=4.21.0`; Express 4 & 5 are supported and rejected `async` route handlers reach the error handler on either)
 - `sequelize`, `mysql2`, `dotenv` — kept if already installed/declared, otherwise the latest release
 - TypeScript projects additionally get `typescript`, `ts-node`, `@types/node`, and `@types/express` (matching your Express major) as `devDependencies`
 
-Everything is recorded in your `package.json`, so your project fully owns the versions, and `init` installs them in the foreground before it returns. Until `init` has run, the framework cannot be required — its error message will remind you to run it.
-
 ### Scaffolding — complete the setup with `init`
-
-`npm install` only installs the package. **Run `npx express-api init` once to complete the setup**:
 
 ```sh
 npm install @krvinay/express_api
 npx express-api init
 ```
-
-`init` asks for the source directory, the language (`js`/`ts`), and the Express version (`4`, `5`, or a specific version); press Enter to accept the shown defaults. It then scaffolds the project, sets `main`/`start` in your `package.json`, records the dependencies at your chosen versions, and installs them — after `init` finishes, `npm start` just works. Should you forget to run it, requiring the framework tells you exactly that.
 
 Flags for non-interactive use:
 
@@ -124,93 +162,41 @@ Flags for non-interactive use:
 npx express-api init --yes          # accept defaults, no questions
 npx express-api init --lang=ts      # force TypeScript templates
 npx express-api init --src=app      # custom source directory
-npx express-api init --express=4    # use Express 4 (also accepts 5 or a specific version like 4.21.2)
+npx express-api init --express=4    # use Express 4 (also accepts 5 or a specific version like 4.22.3)
 ```
 
 Notes:
-
-- The Express question is only asked when your `package.json` doesn't declare express yet, and its default is whatever is already installed — nothing gets upgraded implicitly. Answering `4` or `5` installs the newest release of that major; the explicit `--express` flag overrides a previously recorded version.
-- Your choices are persisted: the language lands in `.env` as `SRC_LANG` (next to `SRC`), the versions in `package.json`.
+- The Express question is only asked when your `package.json` doesn't declare express yet, and its default is whatever is already installed — nothing gets upgraded implicitly.
 - Only missing files are ever created — existing files are never overwritten, and re-running `init` is always safe.
-- Flags, `--yes`, or a non-interactive shell (scripts, CI) skip the prompts and use defaults / env vars.
-
-Instead of the interactive prompts or CLI flags, `npx express-api init` can also be configured via environment variables or a `.env` file. If nothing is set, defaults apply.
+- Flags, `--yes`, or a non-interactive shell skip the prompts and use defaults / env vars.
 
 | Variable   | Description                  | Default | Options        |
 |------------|------------------------------|---------|----------------|
-| `SRC`      | Application source directory | `src`   | Any valid path |
+| `SRC`      | Application source directory | `src`   | Any valid relative path |
 | `SRC_LANG` | Language of scaffolded files | auto    | `js` / `ts` (auto-detects `ts` when a `tsconfig.json` exists) |
 
-### Method 1: Via env — Linux / macOS
-
 ```sh
+# Linux / macOS
 SRC=src SRC_LANG=ts npx express-api init --yes
-```
 
-### Method 2: Via env — Windows (CMD or PowerShell)
-
-```sh
-# Install cross-env if not already installed
-npm install --save-dev cross-env
-
+# Windows (CMD / PowerShell)
 npx cross-env SRC=src SRC_LANG=ts npx express-api init --yes
 ```
 
-### Method 3: Via `.env` file
-
-Create a `.env` file in your project root before running `init`:
-
-```env
-NODE_ENV=dev
-SRC=src
-SRC_LANG=js
-```
-
-Then run `npx express-api init --yes`.
-
 ## 🚀 Getting Started
 
-### Fresh Installation
-
-1. Create a new project directory:
 ```sh
-mkdir my-api-project
-cd my-api-project
-```
-
-2. Initialize npm:
-```sh
+mkdir my-api-project && cd my-api-project
 npm init -y
-```
-
-3. Install the package:
-```sh
 npm install @krvinay/express_api
-```
-
-4. Complete the setup (asks src dir, language & Express version, then installs everything):
-```sh
 npx express-api init
-```
-
-5. Start your application:
-```sh
 npm start
 ```
-
-### Integrating with Existing Projects
-
-If you're installing this package in an existing project, you'll need to:
-
-1. Edit `routes/index.js` to integrate with your existing route structure
-2. Merge any conflicting configuration files
 
 > [!TIP]
 > Set `SRC="/"` to skip source directory creation. The package will treat your root directory as the source directory.
 
 ## 📁 Project Structure
-
-The installer generates the following structure:
 
 ```
 project-root/
@@ -238,64 +224,50 @@ project-root/
 └── server.js                     # Application entry point
 ```
 
-In TypeScript projects all of the above source files are scaffolded as `.ts` (`server.ts`, `appConfig.ts`, …). The framework loads `.js`, `.cjs`, `.ts`, and `.cts` files interchangeably, so you can also mix languages within one project.
+In TypeScript projects all source files are scaffolded as `.ts`. The framework loads `.js`, `.cjs`, `.ts`, and `.cts` files interchangeably.
+
 ## ⚙️ Configuration
 
-### For New Projects
-
-`npx express-api init` creates a `server.js` file for you. Simply run:
-```sh
-node server.js
-```
-
-### For Existing Projects
-
-> [!NOTE]
-> If you already have a `server.js` file, update it with the following code:
+### Existing Projects (`server.js`)
 
 ```javascript
-require("dotenv").config();
+require("dotenv").config({ quiet: true });
 const server = require('express')();
 const { json, urlencoded } = require('express');
 const default_port = 8080;
 
-server.use(json({ limit: '50mb', extended: true }));
-server.use(urlencoded({ limit: '50mb', extended: true }));
+server.use(json({ limit: '1mb' }));
+server.use(urlencoded({ limit: '1mb', extended: true }));
 server.use(require("@krvinay/express_api"));
 
 server.listen(process.env.PORT || default_port, () => {
-    console.log(`Server running on port ${process.env.PORT || default_port}`);
+    console.log("Server running on port " + (process.env.PORT || default_port));
 });
 ```
 
+### Opt-in bindings in `appConfig.js`
+
+In `v3.0.0`, both `bindDatabase` and `bindUtil` default to `false` (including in scaffolded templates). Enable only what your service uses:
+
+```javascript
+req.config = {
+    bindUtil: true,                // attach req.util
+    bindDatabase: true,            // attach req.getConnection, req.getConnectionORM, req.closeConnection
+    adhocIdleTtlMs: 10 * 60 * 1000 // idle-TTL before ad-hoc pools close safely (0 disables)
+};
+```
+
 ## 🟦 TypeScript Support
-
-The framework works with JavaScript and TypeScript projects — no build step required.
-
-### New TypeScript project
 
 ```sh
 mkdir my-api-project && cd my-api-project
 npm init -y
 npm install @krvinay/express_api
-npx express-api init --lang=ts   # scaffolds .ts sources and installs everything
-npm start                        # runs ts-node server.ts
+npx express-api init --lang=ts
+npm start
 ```
 
-`init --lang=ts` creates `.ts` sources (`server.ts`, `src/config/appConfig.ts`, `src/routes/index.ts`, …), creates a `tsconfig.json` if missing, and sets `"start": "ts-node server.ts"`. It also records and installs the TypeScript toolchain as `devDependencies` — `typescript`, `ts-node`, `@types/node`, and `@types/express` (matching your Express major). Versions you already have installed or declared are always kept (never upgraded); anything missing is installed at its latest published version. If your project already has a `tsconfig.json`, TypeScript is detected automatically — no `--lang` needed.
-
-### How it runs
-
-Every application file (`appConfig`, `database`, routes, models, helpers, lang files, activities) may be `.js`, `.cjs`, `.ts`, or `.cts` — the framework resolves whichever exists. Both `module.exports = …` and `export default …` are supported. You can run the app with any of:
-
-- `ts-node server.ts` / `tsx server.ts` — TypeScript entry point
-- `node server.js` — plain Node entry point; when the framework encounters a `.ts` application file it transparently registers `ts-node` (or `tsx` / `@swc-node/register`, whichever is installed) in transpile-only mode. Type checking is your project's job (`npx tsc --noEmit`).
-
-Background activities (threads) written in TypeScript work too — the forked worker loads them through the same loader.
-
-### Typings
-
-The package ships full type declarations, including an Express `Request` augmentation, so `req.data`, `req.db`, `req.getConnection()`, `req.writeLog()`, `req.formatMessage()` etc. are all typed in your route handlers:
+Every application file may be `.js`, `.cjs`, `.ts`, or `.cts`. Both `module.exports = …` and `export default …` are supported. When running plain `node server.js`, the framework transparently registers `ts-node`, `tsx`, or `@swc-node/register` (whichever is installed) in transpile-only mode, including inside forked thread workers.
 
 ```ts
 import { Router, Request, Response, NextFunction } from 'express';
@@ -304,7 +276,7 @@ const routes = Router();
 
 routes.get('/users', async (req: Request, res: Response, next: NextFunction) => {
     try {
-        const conn = req.getConnection();                    // typed MySqlUtil wrapper
+        const conn = req.getConnection();
         const users = await conn.querySync('SELECT * FROM users WHERE id = ?', req.data.id);
         res.json({ data: { users } });
     } catch (err) {
@@ -327,28 +299,31 @@ PORT=8080
 # Source Directory (default: src)
 SRC=src
 
-# Database Configuration (add your database credentials)
+# Optional explicit project root override (useful in monorepos / linked installs)
+# APP_ROOT=/path/to/project
+
+# Optional cap on concurrent forked thread workers (uncapped when unset)
+# EXPRESS_API_MAX_THREADS=8
+
+# Database Configuration
 DB_HOST=localhost
 DB_USER=root
 DB_PASSWORD=
 DB_NAME=your_database
+
+# Optional Proxy Database Configuration (two-part "<tokenId>.<secret>")
+# PROXY_DB_URL=https://proxy.example.com/hrms
+# PROXY_DB_TOKEN=svc_abc123.your-secret-here
 ```
 
 ## 📖 Usage
 
-Once installed and configured, you can start building your API by:
-
-1. **Adding Routes** - Define your endpoints in `src/routes/index.js` (or `.ts`)
-2. **Creating Models** - Add database models in `src/models/`
-3. **Writing Helpers** - Create utility functions in `src/helpers/`
-4. **Configuring Languages** - Add translations in `src/lang/`
-5. **Implementing Threads** - Add background tasks in `src/activities/`
 ### Package exports
 
 | Import | Provides |
 |--------|----------|
 | `@krvinay/express_api` | The framework middleware to mount with `server.use(...)` |
-| `@krvinay/express_api/util` | Static utility helpers (`pluralize`, `md5`, `uuid`, `generate_password`, date helpers, …) |
+| `@krvinay/express_api/util` | Static utility helpers (`pluralize`, `sha256`, `uuid`, `generate_password`, safe `obj_merge`/`combine`, date helpers, …) |
 | `@krvinay/express_api/threads` | `threads(activity, execFunction, payload, headers, callback, timeout?)` — run an activity in a child process |
 | `@krvinay/express_api/mysql` | Standalone database access (`getConnection()`, `getConnectionORM()`, `closeConnection()`) outside a request context |
 
@@ -368,87 +343,85 @@ import mysql from "@krvinay/express_api/mysql";
 
 ### 🗄️ Database access
 
-By default, every database in `src/config/database.js` is connected, and (when `bindDatabase` is `true` and `disableSequelizeORM` is not set) `req.db` is mapped exactly as in v2.0.0: the Sequelize models of every configured database merged together (`req.db.<ModelName>`), plus `sequelize`, `Op`, `QueryTypes`, one `<db_name>_connection` per database, and the `getConnection` alias.
+When `bindDatabase: true` is set in `appConfig.js` (or using the standalone `@krvinay/express_api/mysql` export), every database in `src/config/database.js` is configured with `multipleStatements: false` by default and without the legacy `SELECT 1;` insert hack (`QueryTypes.RAW` preserves the exact `querySync()` return format for `SELECT`, `INSERT`, `UPDATE`, `DELETE`, and multi-statement queries).
 
-> [!WARNING]
-> **`req.db` and `req.dbConnection()` are deprecated and will be removed in v3.0.0.** Everything has a direct replacement: `req.getConnectionORM(db_name?)` returns the same models plus `sequelize`/`Op`/`QueryTypes`/`connection` as an isolated object, and `req.getConnection(db_name?).connection` is the raw Sequelize instance. Both keep working for the whole v2.x line; the first use of each emits a one-time `DeprecationWarning`.
+#### Raw SQL & Streaming (`getConnection`)
 
-Set `disableSequelizeORM: true` in `appConfig.js` if you just need raw SQL — `req.db` is then not created at all (`req.db` is `undefined`). Database connections are still opened, and `req.getConnection()` and on-demand `req.getConnectionORM()` calls keep working regardless:
-
-```js
-req.config = {
-    disableSequelizeORM: true, // req.db is not created; getConnection/getConnectionORM still work
-};
-```
-
-`req.getConnection(db_name?)` returns a `MySqlUtil` wrapper for raw SQL. It accepts either a configured `db_name`, or a credentials object to connect to a database outside `src/config/database.js`; ad-hoc connections are cached per unique credential set, so repeated calls with the same credentials reuse one connection instead of opening a new pool each time. The raw Sequelize instance is always available via `.connection`:
+`req.getConnection(db_name?)` returns a `MySqlUtil` wrapper for raw SQL. It accepts either a configured `db_name` or an ad-hoc credentials object:
 
 ```js
 const conn = req.getConnection();                                            // default db
 const conn = req.getConnection('analytics');                                 // named db from database.js
-const conn = req.getConnection({ host, username, password, database });      // ad-hoc credentials
+const conn = req.getConnection({ host, username, password, database });      // ad-hoc independent MySQL host
 const rawSequelize = conn.connection;                                        // raw Sequelize instance
+
+// Promise API (returns Row[] or ResultSetHeader)
+const rows = await conn.querySync('SELECT * FROM users WHERE id = ?', req.data.id);
+
+// Streaming API (objectMode Node Readable — works over proxy & direct MySQL)
+for await (const row of conn.queryStream('SELECT * FROM large_table')) {
+    // process row incrementally
+}
 ```
 
-`req.dbConnection(db_name?)` returns the raw Sequelize instance directly for a configured `db_name` — **deprecated, removed in v3.0.0** (as is its `req.db.getConnection` alias). Use `req.getConnection(db_name?).connection` instead, which also supports ad-hoc credentials:
+#### Connecting via `database-proxy` (encrypted streaming)
+
+Pass an `http(s)://` proxy base URL (including the DB slug at the domain root) as `host` and a two-part `"<tokenId>.<secret>"` credential as `token` (or a function returning it for dynamic rotation):
 
 ```js
-const rawSequelize = req.getConnection().connection;            // default db (preferred)
-const rawSequelize = req.getConnection('analytics').connection; // named db from database.js
-
-// deprecated equivalents, still working in v2.x:
-const rawSequelize = req.dbConnection();            // default db
-const rawSequelize = req.dbConnection('analytics'); // named db from database.js
+// src/config/database.js
+module.exports = {
+    hrms: {
+        host: process.env.PROXY_DB_URL,     // e.g. "https://proxy.example.com/hrms"
+        token: process.env.PROXY_DB_TOKEN,  // "<tokenId>.<secret>" (secret never crosses the wire)
+        connectTimeout: 10000,
+        queryTimeout: 30000,
+        keepAlive: true
+    }
+};
 ```
 
-`req.getConnectionORM(db_name?)` loads Sequelize models into their **own isolated object** — accessible as `orm.<ModelName>` — instead of the shared `req.db`. Pass a configured `db_name` to reuse its connection with independent model bindings, or ad-hoc credentials with a **required** `models` field naming the folder to load:
+Every proxy request sends a fresh dynamic `Authorization: Bearer v1.<tokenId>.<unixTs>.<nonce>.<sig>` token (HMAC-SHA256 bound to method, path/slug, timestamp, nonce, and body hash), encrypts SQL and results with per-request `HKDF-SHA256` + binary `AES-256-GCM` frames (`frameSeq`/`isFinal` AAD anti-reorder/truncation), streams rows as NDJSON, and pins Sequelize / `MySqlUtil` transactions (`SET TRANSACTION ISOLATION LEVEL`, `START TRANSACTION`/`BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT`/`ROLLBACK TO`) to a single proxy session.
+
+See [MySqlProxyServer.md](./MySqlProxyServer.md) for the complete guide to building a compatible MySQL proxy server (token creation/storage, authentication & encryption, and `mysql2/promise` endpoints).
+
+#### Isolated Sequelize ORM (`getConnectionORM`)
+
+`req.getConnectionORM(db_name?)` loads Sequelize models into an isolated object (`orm.<ModelName>`). Pass a configured `db_name`, or ad-hoc credentials with a required `models` folder name (contained strictly inside `src/models/datasource/`):
 
 ```js
-const orm = req.getConnectionORM('default');                                                       // isolated copy, own connection
-const tenantOrm = req.getConnectionORM({ host, username, password, database, models: 'default' });  // ad-hoc, `models` required
+const orm = req.getConnectionORM('default');
+const tenantOrm = req.getConnectionORM({ host, username, password, database, models: 'default' });
 const user = await orm.User.findOne({ where: { id: req.data.id } });
 ```
 
-Results are cached per target, so repeated calls with the same `db_name`, or the same credentials + `models`, return the same object. Throws if a credentials object omits `models`. Use this instead of loading models onto ad-hoc connections through the shared `req.db` — since `req.db` is one object shared by every request, two connections loading a model of the same name would otherwise overwrite each other.
+#### Ad-hoc connection caching & cleanup (`closeConnection`)
 
-`await req.closeConnection(credentials)` (or `await mysql.closeConnection(credentials)`) closes the cached ad-hoc Sequelize connection pool and removes it from the internal connection cache. Use this to release database connections when finished with dynamic tenant or temporary credentials:
+Ad-hoc connections (for independently hosted tenant MySQL instances) are stored in an uncapped `Map` cache with default pool `{ min: 0, max: 10, idle: 30000, acquire: 30000, evict: 1000 }`:
+- **Idle-TTL eviction:** entries inactive for `req.config.adhocIdleTtlMs` (default `10 * 60 * 1000` ms; set `0` to disable) are evicted and closed safely.
+- **Safe close:** if the pool still reports borrowed in-flight connections when the idle timer fires, closing is deferred (`30s` retry) instead of killing active queries.
+- **Manual cleanup:** `await req.closeConnection(credentials)` (or `await mysql.closeConnection(credentials)`) cancels the timer, closes the pool, and evicts both `_adhocConn` and matching `_ormCache` entries immediately:
 
 ```js
 const credentials = { host, username, password, database };
 const conn = req.getConnection(credentials);
 // ... run queries ...
-
-await req.closeConnection(credentials); // closes the pool and evicts from cache
+await req.closeConnection(credentials);
 ```
 
 > [!NOTE]
-> The standalone `@krvinay/express_api/mysql` export (used outside a request context) exposes `getConnection()`, `getConnectionORM()`, and `closeConnection()` — and nothing else; it has no `.db` or `.dbConnection`. `getConnection` and `getConnectionORM` accept a configured `db_name` or ad-hoc credentials, both give you the raw Sequelize instance via `.connection`, and models loaded through `getConnectionORM()` are isolated per target. `closeConnection(credentials)` closes and evicts cached ad-hoc connections. Use `mysql.getConnectionORM('default')` where you previously used `mysql.db`.
+> The standalone `@krvinay/express_api/mysql` export exposes `getConnection()`, `getConnectionORM()`, and `closeConnection()` — and nothing else.
 
-## 🤖 Claude AI Agent
+### ⚡ Threads
 
-Every project scaffolded by this package includes `CLAUDE.md` at its root — a complete agent guide that instructs Claude exactly how to write APIs using this framework's patterns and conventions.
+`threads(activity, execFunction, payload, headers, callback, timeout?)` runs `src/activities/<activity>.js` in a forked child process with strict path containment and `Object.hasOwn()` method verification:
+- Concurrency is **uncapped** unless `EXPRESS_API_MAX_THREADS` is set to a positive integer.
+- When that limit is reached, `callback` receives a user-friendly error (`'The server is currently busy handling other requests. Please try again in a moment.'`) with `code: 'THREAD_LIMIT_REACHED'` and `statusCode: 503`.
+- Timed-out workers receive `SIGTERM` followed by `SIGKILL` escalation after 2 seconds.
 
-### What it covers
+## 🤖 AI Agent Guide
 
-- Full `req` object API reference (`req.data`, `req.db`, `req.getConnection`, `req.closeConnection`, `req.util`, `req.getEnv`, `req.writeLog`, `req.formatMessage`, …)
-- Standard response envelope format and all shape rules
-- Route writing conventions in JS and TS
-- Raw SQL via `MySqlUtil` and Sequelize ORM patterns
-- `appConfig` and `database` config file templates
-- i18n message key patterns with auto-translation
-- Activity/thread pattern with `(req, payload)` signature
-- Logging, security headers, common patterns, and anti-patterns
-
-### Activate with Claude Code
-
-Copy `CLAUDE.md` into `.claude/` to have Claude Code load it automatically as project context every time you open the project:
-
-```sh
-mkdir -p .claude
-cp CLAUDE.md .claude/CLAUDE.md
-```
-
-Claude will then follow all conventions automatically — no prompting needed.
+Every project scaffolded by this package includes `AGENT.md` at its root — a complete guide covering the framework's v3.0.0 APIs, security rules, and conventions for AI coding agents. Point your coding agent to `AGENT.md` (or copy it into your agent's project-instructions file) so it follows all conventions automatically.
 
 ## 👤 Author
 

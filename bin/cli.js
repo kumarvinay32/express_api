@@ -24,7 +24,7 @@ Options:
   --lang=<js|ts>    Language of scaffolded files (default: SRC_LANG env, or
                     auto-detected — "ts" when a tsconfig.json exists)
   --express=<ver>   Express version to use: 4, 5 or a specific version
-                    (e.g. 4.21.2). Asked interactively when express is not
+                    (e.g. 4.22.3). Asked interactively when express is not
                     yet declared in package.json; an already declared or
                     installed version is kept by default.
   --yes, -y         Skip prompts and use defaults / provided flags
@@ -44,8 +44,8 @@ const command = args.find((a) => !a.startsWith('-'));
 const getFlag = (name) => {
     const flag = args.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
     if (!flag) return undefined;
-    const [, value] = flag.split('=');
-    return value === undefined ? '' : value;
+    const eqIdx = flag.indexOf('=');
+    return eqIdx === -1 ? '' : flag.slice(eqIdx + 1);
 };
 
 if (args.includes('-h') || args.includes('--help') || !command) {
@@ -60,7 +60,12 @@ if (command !== 'init') {
 }
 
 const isValidLang = (value) => ['js', 'ts'].includes((value || '').toLowerCase());
-const isValidSrc = (value) => /^[^<>:"|?*\0]+$/.test(value) && !path.isAbsolute(value) && !value.includes('..');
+const isValidSrc = (value) => {
+    if (!value || !/^[^<>:"|?*\0]+$/.test(value)) return false;
+    if (path.isAbsolute(value) || value.replace(/\\/g, '/').startsWith('/')) return false;
+    const rel = path.relative(process.cwd(), path.resolve(process.cwd(), value));
+    return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel);
+};
 const isValidExpress = (value) => {
     const v = (value || '').trim().replace(/^v/i, '');
     if (!/^[45]$/.test(v) && !/^[~^]?\d+(\.\d+){1,2}$/.test(v)) {
@@ -198,7 +203,7 @@ const promptForMissingOptions = async () => {
                     expressVersion = answer;
                     break;
                 }
-                promptOutput.write('Please answer "4", "5" or a specific 4.x/5.x version (e.g. 4.21.2).\n');
+                promptOutput.write('Please answer "4", "5" or a specific 4.x/5.x version (e.g. 4.22.3).\n');
             }
             if (expressVersion === undefined) {
                 expressVersion = defaultExpress;

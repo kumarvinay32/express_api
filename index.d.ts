@@ -2,7 +2,6 @@
  * express api
  * Copyright(c) 2024-2025 Vinay Kumar
  * MIT Licensed
- *
  */
 
 import { Handler } from 'express';
@@ -15,38 +14,30 @@ import Mysql = require('./mysql');
  */
 declare module 'express-serve-static-core' {
     interface Request {
-        /** Merged request payload: `{ ...req.body, ...req.query }` — always prefer this over body/query. */
+        /** Merged request payload: `{ ...req.query, ...req.body }` (body takes precedence over query). */
         data: Record<string, any>;
-
-        /**
-         * Sequelize models by name (e.g. `req.db.User`) + `sequelize`, `Op`, `QueryTypes`, `<db_name>_connection`, `getConnection`. With `disableSequelizeORM: true`, `req.db` is not created at all — it is `undefined`; use `req.getConnection()` / `req.getConnectionORM()` instead.
-         * @deprecated `req.db` (and everything on it) will be removed in v3.0.0 — use `req.getConnectionORM(db_name?)` for models/`Op`/`QueryTypes` and `req.getConnection(db_name?)` for connections (raw Sequelize instance via `.connection`).
-         */
-        db: Mysql.Database;
 
         /** Application config from `appConfig` (the `databases` key is removed per request). */
         config: Record<string, any>;
 
-        /** Static utility helpers (pluralize, date, uuid, hash, …). */
+        /** Static utility helpers (pluralize, date, uuid, sha256, …). */
         util: typeof Util;
 
         /** MySQL1-compatible wrapper for raw SQL over the named database (defaults to `'default'`), or an ad-hoc credentials object. Raw Sequelize instance is available via `.connection`. */
         getConnection(db_name?: string | Mysql.ConnectionCredentials): Mysql.Connection;
 
-        /**
-         * Raw Sequelize instance for the named database (defaults to `'default'`). Only accepts a `db_name` — not ad-hoc credentials.
-         * @deprecated Will be removed in v3.0.0 — use `req.getConnection(db_name?).connection` (or `req.getConnectionORM(db_name?).connection`) instead.
-         */
-        dbConnection(db_name?: string): Mysql.Sequelize;
-
-        /** Load Sequelize models into an isolated object (`orm.<ModelName>`), separate from `req.db`. See `Mysql.getConnectionORM`. */
+        /** Load Sequelize models into an isolated object (`orm.<ModelName>`). See `Mysql.getConnectionORM`. */
         getConnectionORM(db_name?: string | Mysql.OrmConnectionCredentials): Mysql.OrmModels;
+
+        /** Close and evict a cached ad-hoc database connection pool (defers closing while active unless `{ force: true }`). */
+        closeConnection(credentials: Mysql.ConnectionCredentials, options?: { force?: boolean; drainTimeoutMs?: number }): Promise<void>;
 
         /** Request-level environment info: `'host'`, `'remote-addr'`, `'url'`, `'base-url'`, `'full-url'`, `'https'`, `'protocol'`, or any header name. */
         getEnv(key: string): any;
 
         /**
-         * Write to `src/logs/<fname>.log`. Call with a single argument to write to `debug.log`.
+         * Write synchronously to `src/logs/<fname>.log` (strictly contained within `src/logs/`).
+         * Call with a single argument to write to `debug.log`.
          * @param append append (default) or overwrite the log file.
          */
         writeLog(fname_or_message: any, message?: any, append?: boolean): void;
@@ -75,8 +66,11 @@ declare module 'express-serve-static-core' {
         /** When the response was sent. */
         end_timestamp?: Date;
 
-        /** Set by the response formatter when a `forceLogin` response is returned. */
+        /** Set by authentication middleware or the response formatter when a `forceLogin` response is returned. */
         forceLogin?: boolean;
+
+        /** Authenticated user/session payload set by authentication middleware. */
+        auth?: any;
     }
 }
 

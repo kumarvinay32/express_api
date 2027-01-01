@@ -26,13 +26,10 @@ export default (req: Request) => {
     req.config = {
 
         // Attach common utility helpers to \`req.util\`
-        bindUtil: true,
+        bindUtil: false,
 
-        // Attach database helpers: req.getConnection(), req.getConnectionORM() (and the deprecated req.db / req.dbConnection() — removed in v3)
-        bindDatabase: true,
-
-        // true: req.db is not created at all; req.getConnection()/req.getConnectionORM() still work
-        disableSequelizeORM: false,
+        // Attach database helpers: req.getConnection(), req.getConnectionORM(), req.closeConnection()
+        bindDatabase: false,
 
         // Disable console.log / console.info output globally when set to true
         disableConsoleLog: false,
@@ -53,11 +50,11 @@ export default (req: Request) => {
             "Server": "Unknown"
         },
 
-        // Allowed CORS origins
-        allowedOrigins: ['*'],
+        // Allowed CORS origins (explicit allowlist — never use '*' in production)
+        allowedOrigins: [],
 
         // Allowed HTTP methods for CORS
-        allowedMethods: 'GET, POST, OPTIONS',
+        allowedMethods: 'GET, POST, PUT, DELETE, OPTIONS',
 
         // Whitelisted request headers accepted from clients like token etc
         allowedHeaders: [],
@@ -75,9 +72,9 @@ export default (req: Request) => {
         db_error_message: "MYSQL_ERROR",
 
         // URLs that do NOT require token-based authentication
-        whitelist_urls: [
+        whitelist_urls: new Set([
             "user/login"
-        ]
+        ])
     };
 
     /**
@@ -104,29 +101,44 @@ export default (req: Request) => {
         );
 
         const log = {
-            url: req.getEnv('req-url'),
+            url: req.getEnv('url'),
             method: req.method,
-            begin: req.begin_timestamp,
-            end: req.end_timestamp,
             execution_duration,
             remote_addr: req.getEnv("remote-addr"),
-            referer: req.getEnv('referer'),
             user_agent: req.getEnv('user-agent'),
-            req_params: JSON.stringify(req.params),
-            req_data: JSON.stringify(req.data),
-            res_data: JSON.stringify(
-                res || (err ? { error: err.message } : {})
-            )
+            status: res && typeof res === 'object' ? res.code : undefined,
+            error_code: err ? (err.code || err.name) : undefined
         };
 
-        // Log every request/response pair
+        // Log metadata only (avoid dumping raw req.data / res_data / credentials / PII)
         console.log('req_res', log);
 
-        // Sequelize errors are logged separately for DB debugging
-        if (err && err.name && err.name.includes("Sequelize")) {
-            console.log('mysql_error', err.stack);
+        const dbErr: any = err;
+        const isDbError = Boolean(
+            dbErr && (
+                dbErr.isDatabaseError ||
+                (typeof dbErr.name === 'string' && dbErr.name.includes('Sequelize')) ||
+                dbErr.sqlState ||
+                typeof dbErr.errno === 'number'
+            )
+        );
+        if (isDbError) {
+            console.log('mysql_errors', {
+                ...log,
+                name: dbErr.name,
+                code: dbErr.code,
+                errno: dbErr.errno,
+                sqlState: dbErr.sqlState,
+                message: dbErr.message,
+                stack: dbErr.stack
+            });
         } else if (err) {
-            console.log('error', err.stack);
+            console.log('errors', {
+                ...log,
+                name: err.name,
+                message: err.message,
+                stack: err.stack
+            });
         }
     };
 
@@ -137,41 +149,44 @@ export default (req: Request) => {
 };
 `;
 
-const database = `/** ===Define Database Connections=== */
+const database = `/** ===Define Database Connections (read credentials from process.env)=== */
 const databases = {
     default: {
-        /** Connection credentials */
-        host: 'localhost',
-        username: 'database_user',
-        password: 'password',
-        database: 'database_name',
+        /** Connection credentials from environment variables */
+        host: process.env.DB_HOST || 'localhost',
+        username: process.env.DB_USER,
+        password: process.env.DB_PASSWORD,
+        database: process.env.DB_NAME,
 
         /** Optional proxy database configuration */
-        // token: '<authentication token of proxy database server>',
-        // host: '<proxy host URI>', // Example: https://db.test.in
+        // token: process.env.PROXY_DB_TOKEN, // "<tokenId>.<secret>" (dynamic HMAC + AES-256-GCM)
+        // host: process.env.PROXY_DB_URL,    // "https://proxy.example.com/db-slug"
 
         connectTimeout: 60 * 1000,
         pool: {
-            min: 0,
-            max: 5,
-            idle: 200,
-            acquire: 60 * 1000,
-            evict: 200
+            min: 2,
+            max: 20,
+            idle: 30000,
+            acquire: 30000,
+            evict: 1000
         },
         logging: mysql_log
     }
 };
 
 /** === MySQL Logger === */
-function mysql_log(sql: string, benchmark?: number) {
-    console.log('sql', \`\${benchmark}::\${sql}\`);
+function mysql_log(_sql: string, benchmark?: number) {
+    // Log timing only by default to avoid leaking inline query parameters / PII
+    if (process.env.NODE_ENV !== 'production') {
+        console.log('sql_ms', benchmark);
+    }
 }
 
 export default databases;
 `;
 
 const en = `export default {
-    notFoundMessage: \`API "?" not found.\`,
+    API_NOT_FOUND: \`API "?" not found.\`,
     MYSQL_ERROR: \`We are facing some technical difficulties, Please try later.\`,
     UNAUTHORIZED: \`Unauthorized access.\`,
     APP_WORKING: \`Working...\`,
@@ -179,7 +194,7 @@ const en = `export default {
 `;
 
 const hi = `export default {
-    notFoundMessage: \`ए पी आई "?" नहीं मिला।\`,
+    API_NOT_FOUND: \`ए पी आई "?" नहीं मिला।\`,
     MYSQL_ERROR: \`हमें कुछ तकनीकी कठिनाइयों का सामना करना पड़ रहा है, कृपया बाद में प्रयास करें।\`,
     UNAUTHORIZED: \`अनाधिकृत उपयोग।\`,
     APP_WORKING: \`काम कर रहा है...\`,
@@ -188,6 +203,7 @@ const hi = `export default {
 
 const routes = `import { Router, Request, Response, NextFunction } from 'express';
 import util from '../helpers';
+import authenticate from '../helpers/authenticate';
 
 const routes = Router();
 
@@ -204,12 +220,68 @@ routes.all("/", (req: Request, res: Response, next: NextFunction) => {
     });
 });
 
+routes.use(authenticate());
+
 routes.all("/thread", async (req: Request, res: Response, next: NextFunction) => {
     const tresp = await util.execNewThreadSync(req);
     res.json(tresp);
 });
 
 export default routes;
+`;
+
+const authenticate = `import { Request, Response, NextFunction } from 'express';
+
+export interface AuthenticateOptions {
+    [key: string]: any;
+}
+
+const normalizeUrl = (value: unknown): string => String(value || '').replace(/^\\/+|\\/+$/g, '').toLowerCase();
+
+const isWhitelisted = (whitelist: unknown, reqUrl: string): boolean => {
+    const target = normalizeUrl(reqUrl);
+    if (whitelist instanceof Set) {
+        for (const entry of whitelist) {
+            if (normalizeUrl(entry) === target) return true;
+        }
+        return false;
+    }
+    if (Array.isArray(whitelist)) {
+        return whitelist.some((entry) => normalizeUrl(entry) === target);
+    }
+    return false;
+};
+
+export default (options: AuthenticateOptions = {}) => {
+    return async function (req: Request, res: Response, next: NextFunction) {
+        try {
+            if (req.method === 'OPTIONS') return next();
+            req.auth = null;
+            const req_url: string = req.getEnv('url');
+            const auth_check: boolean = !isWhitelisted(req.config?.whitelist_urls, req_url);
+            if (auth_check) {
+                const authHeader = String(req.getEnv('Authorization') || '');
+                const match = authHeader.match(/^Bearer\\s+(.+)$/i);
+                const token = match ? match[1].trim() : '';
+                if (!token) {
+                    const err: any = new Error('UNAUTHORIZED');
+                    err.statusCode = 401;
+                    throw err;
+                }
+                /** Write your authentication logic here (verify token and populate req.auth). */
+                const err: any = new Error('Authentication middleware is not configured.');
+                err.statusCode = 501;
+                throw err;
+            }
+            next();
+        } catch (error: any) {
+            if (error?.statusCode !== 501) {
+                req.forceLogin = true;
+            }
+            next(error);
+        }
+    };
+};
 `;
 
 const helpers = `import util from "@krvinay/express_api/util";
@@ -226,7 +298,11 @@ class commonFunctions extends util {
      * @param callback callback function containing error and response as parameter.
      */
     static execNewThread(req: Request, activity: string, execFunction: string, payload: object, callback: (err: Error | null | undefined, resp?: any) => void) {
-        threads(activity, execFunction, payload, { ...req.headers }, (err, resp) => {
+        // Do not forward sensitive auth/cookie headers to background workers by default
+        const safeHeaders = { ...req.headers };
+        delete safeHeaders.authorization;
+        delete safeHeaders.cookie;
+        threads(activity, execFunction, payload, safeHeaders, (err, resp) => {
             callback(err, resp);
         });
     }
@@ -307,19 +383,45 @@ export default mysql.getConnection();
 `;
 
 const server = `import 'dotenv/config';
+import http from 'http';
 import express, { json, urlencoded } from 'express';
 import api from '@krvinay/express_api';
 
 const server = express();
-const default_port = 8080;
+const PORT = Number(process.env.PORT) || 8080;
 
-server.use(json({ limit: '50mb' }));
-server.use(urlencoded({ limit: '50mb', extended: true }));
+server.use(json({ limit: '1mb' }));
+server.use(urlencoded({ limit: '1mb', extended: true }));
 server.use(api);
 
-server.listen(Number(process.env.PORT) || default_port, () => {
-    console.log("Server running on port " + (Number(process.env.PORT) || default_port));
+const httpServer = http.createServer(server);
+
+let isShuttingDown = false;
+async function shutdown(signal: string): Promise<void> {
+    if (isShuttingDown) return;
+    isShuttingDown = true;
+    console.info(\`\\n\${signal} received — beginning graceful shutdown…\`);
+
+    httpServer.close(async () => {
+        console.info('HTTP server closed.');
+        process.exit(0);
+    });
+
+    setTimeout(() => {
+        console.error('Shutdown timed out — forcing exit');
+        process.exit(1);
+    }, 15_000).unref();
+}
+
+httpServer.on('error', (err: Error) => {
+    console.error(\`HTTP server error: \${err.message}\`);
+    process.exit(1);
 });
+
+httpServer.listen(PORT, () => console.info(\`Server running on http://127.0.0.1:\${PORT}\`));
+
+process.on("SIGTERM", () => { void shutdown("SIGTERM"); });
+process.on("SIGINT", () => { void shutdown("SIGINT"); });
 `;
 
 const tsconfig = (src) => JSON.stringify({
@@ -336,4 +438,4 @@ const tsconfig = (src) => JSON.stringify({
     exclude: ["node_modules"],
 }, null, 2) + "\n";
 
-module.exports = { appConfig, database, en, hi, routes, helpers, activities, models, server, tsconfig };
+module.exports = { appConfig, database, en, hi, routes, helpers, authenticate, activities, models, server, tsconfig };

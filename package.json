@@ -1,6 +1,6 @@
 {
   "name": "@krvinay/express_api",
-  "version": "2.2.0",
+  "version": "3.0.0",
   "description": "Node API Application server",
   "author": "Vinay Kumar",
   "license": "MIT",
@@ -69,11 +69,11 @@
   },
   "homepage": "https://github.com/kumarvinay32/express_api#readme",
   "peerDependencies": {
-    "@types/express": "^4.17.21 || ^5.0.0",
-    "dotenv": "^17.3.1",
-    "express": "^4.21.2 || ^5.0.0",
-    "mysql2": "^3.20.0",
-    "sequelize": "^6.37.8"
+    "@types/express": ">=4.17.0",
+    "dotenv": ">=17.2.0",
+    "express": ">=4.21.0",
+    "mysql2": ">=2.3.3",
+    "sequelize": ">=6.0.0"
   },
   "peerDependenciesMeta": {
     "@types/express": {
@@ -96,7 +96,7 @@
     "node": ">= 18.0.0"
   },
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test"
   },
   "files": [
     "bin",
@@ -106,6 +106,7 @@
     "lib",
     "mysql.d.ts",
     "mysql.js",
+    "MySqlProxyServer.md",
     "operators.d.ts",
     "package.json",
     "README.md",
