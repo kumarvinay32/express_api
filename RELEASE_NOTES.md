@@ -1,3 +1,15 @@
+# @krvinay/express_api v3.0.1
+
+Patch fix restoring `v2.2.0` `ResultSetHeader` and multi-statement return formats for `INSERT INTO` queries under Sequelize v6.
+
+## 🐛 Fixed
+
+- **`MySqlUtil._createQuery()` (`INSERT INTO` under Sequelize v6):** Prepends a harmless `/*raw*/ ` comment before `INSERT INTO` statements so Sequelize v6's `MySQLQuery.prototype.formatResults()` takes the `QueryTypes.RAW` path instead of matching `isInsertQuery()` first (which turned single `INSERT INTO` results into a bare `insertId` number and multi-statement `INSERT INTO ...; ...` results into `null`). Works with `multipleStatements: false` and adds no extra `SELECT 1;` query.
+- Added regression test mirroring Sequelize v6's `isInsertQuery()` behavior in `test/database.test.js`.
+- Updated `X-Proxy-Client` header to `express_api/3.0.1`.
+
+---
+
 # @krvinay/express_api v3.0.0
 
 Security-hardened major release removing deprecated `req.db`/`req.dbConnection()` APIs, adding dynamic HMAC-SHA256 auth with binary `AES-256-GCM` encryption and NDJSON row streaming for `database-proxy`, exposing `conn.queryStream()`, and closing all critical/high audit findings from `v2.2.0`.

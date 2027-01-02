@@ -12,7 +12,7 @@ test("#5 MySqlUtil removes SELECT 1; hack, passes QueryTypes.RAW, and preserves 
         async query(sql, opts) {
             seen.push({ sql, opts });
             if (sql.includes(";")) return [[{ insertId: 1 }, [{ id: 1 }]], undefined];
-            if (sql.startsWith("INSERT")) return [{ fieldCount: 0, affectedRows: 1, insertId: 42 }, undefined];
+            if (sql.startsWith("/*raw*/ INSERT")) return [{ fieldCount: 0, affectedRows: 1, insertId: 42 }, undefined];
             if (sql.startsWith("/* c */ INSERT")) return [{ fieldCount: 0, affectedRows: 1, insertId: 7 }, undefined];
             return [[{ id: 1 }], undefined];
         },
@@ -32,6 +32,36 @@ test("#5 MySqlUtil removes SELECT 1; hack, passes QueryTypes.RAW, and preserves 
 
     const sel = await db.querySync("SELECT * FROM users");
     assert.deepEqual(sel, [{ id: 1 }]);
+});
+
+test("MySqlUtil avoids Sequelize v6 formatResults isInsertQuery() trap on single and multi INSERT INTO", async () => {
+    const ResultSetHeader = (insertId, affectedRows) => ({
+        fieldCount: 0, affectedRows, insertId, info: "", serverStatus: 2, warningStatus: 0, changedRows: 0,
+    });
+    const fakeSeq = {
+        Sequelize: { QueryTypes: { RAW: "RAW" } },
+        async query(sql) {
+            const raw = sql.includes(";")
+                ? [ResultSetHeader(10, 1), ResultSetHeader(11, 1)]
+                : ResultSetHeader(42, 1);
+            // Mirror Sequelize v6 MySQLQuery.formatResults(): startsWith("insert into") beats QueryTypes.RAW
+            const lower = sql.trim().toLowerCase();
+            if (lower.startsWith("insert into")) {
+                if (Object.prototype.hasOwnProperty.call(raw, "insertId")) {
+                    return [raw.insertId, raw.affectedRows];
+                }
+                return [null, undefined];
+            }
+            return [raw, raw];
+        },
+    };
+    const db = new MySqlUtil(fakeSeq);
+
+    const single = await db.querySync("INSERT INTO users (name) VALUES (?)", "alice");
+    assert.deepEqual(single, ResultSetHeader(42, 1));
+
+    const multi = await db.querySync("INSERT INTO users (name) VALUES ('a'); INSERT INTO users (name) VALUES ('b')");
+    assert.deepEqual(multi, [ResultSetHeader(10, 1), ResultSetHeader(11, 1)]);
 });
 
 test("#33 MySqlUtil.query handles missing callback without crashing", async () => {
